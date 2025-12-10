@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI App Builder PRO</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: system-ui, -apple-system, sans-serif; }
+        .animate-spin { animation: spin 1s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-slate-900">
+    <div id="app"></div>
+
+    <script>
+        // Configuración
+        const CONFIG = {
+            ADMIN_PASSWORD: 'admin2025', // CAMBIA ESTO
+            PAYPAL_EMAIL: 'elisandro01alvarez@yahoo.com',
+            ANTHROPIC_API_KEY: '', // Se configura en panel admin
+        };
+
+        // Estado global
+        const state = {
+            currentView: 'home',
+            apiKey: '',
+            userPlan: null,
+            credits: 0,
+            projects: [],
+            currentProject: null,
+            chatMessages: [],
+            isProcessing: false,
+            showAdminPanel: false,
+            isAdminAuthenticated: false,
+            showPaymentModal: false,
+            showDownloadPaymentModal: false,
+            showProjectsList: false,
+            selectedPlanToPay: null,
+        };
+
+        const plans = [
+            { id: 'free', name: 'Gratuito', price: 0, dailyCredits: 50, color: 'bg-gray-600' },
+            { id: 'starter', name: 'Starter', price: 20, dailyCredits: 250, color: 'bg-blue-600' },
+            { id: 'pro', name: 'Professional', price: 50, dailyCredits: 750, color: 'bg-purple-600', popular: true },
+            { id: 'enterprise', name: 'Enterprise', price: 150, dailyCredits: 2500, color: 'bg-amber-600' }
+        ];
+
+        // Funciones auxiliares
+        function calculateCredits(text) {
+            const words = text.trim().split(/\s+/).length;
+            if (words < 20) return 10;
+            if (words < 50) return 25;
+            if (words < 100) return 50;
+            return 75;
+        }
+
+        async function callClaudeAPI(prompt) {
+            if (!state.apiKey) throw new Error('API Key no configurada');
+            
+            const response = await fetch('https://api.anthropic.com/v1/messages', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-api-key': state.apiKey,
+                    'anthropic-version': '2023-06-01'
+                },
+                body: JSON.stringify({
+                    model: 'claude-3-5-sonnet-20241022',
+                    max_tokens: 4000,
+                    messages: [{ role: 'user', content: prompt }]
+                })
+            });
+
+            if (!response.ok) throw new Error('Error en API');
+            const data = await response.json();
+            let code = data.content.filter(i => i.type === 'text').map(i => i.text).join('\\n');
+            return code.replace(/\`\`\`html\\n?/g, '').replace(/\`\`\`\\n?/g, '').trim();
+        }
+
+        async function createApp(description) {
+            if (!state.apiKey) {
+                alert('⚠️ Sistema sin configurar. Contacta al administrador.');
+                return;
+            }
+
+            const needed = calculateCredits(description);
+            if (state.credits < needed) {
+                alert(\`Créditos insuficientes. Necesitas \${needed}, tienes \${state.credits}\`);
+                return;
+            }
+
+            state.isProcessing = true;
+            state.chatMessages = [{ role: 'user', content: description }];
+            render();
+
+            try {
+                const prompt = \`Crea una aplicación web completa: "\${description}". HTML con CSS y JS integrado, diseño moderno, funcional y responsive. Responde SOLO con código HTML comenzando con <!DOCTYPE html>\`;
+                const code = await callClaudeAPI(prompt);
+                
+                const project = {
+                    id: Date.now(),
+                    name: description.substring(0, 50) + '...',
+                    description,
+                    htmlCode: code,
+                    createdAt: new Date(),
+                    downloaded: false
+                };
+                
+                state.projects.push(project);
+                state.currentProject = project;
+                state.credits -= needed;
+                state.chatMessages.push({ role: 'assistant', content: '✅ App creada! Modifícala con el chat.' });
+                state.isProcessing = false;
+                render();
+            } catch (error) {
+                state.chatMessages.push({ role: 'assistant', content: \`❌ Error: \${error.message}\` });
+                state.isProcessing = false;
+                render();
+            }
+        }
+
+        async function modifyApp(message) {
+            if (!state.currentProject) return;
+            
+            state.chatMessages.push({ role: 'user', content: message });
+            state.isProcessing = true;
+            render();
+
+            try {
+                const prompt = \`Código actual:\\n\${state.currentProject.htmlCode}\\n\\nModificación: "\${message}"\\n\\nResponde SOLO con HTML completo modificado, comenzando con <!DOCTYPE html>\`;
+                const code = await callClaudeAPI(prompt);
+                
+                state.currentProject.htmlCode = code;
+                state.projects = state.projects.map(p => 
+                    p.id === state.currentProject.id ? state.currentProject : p
+                );
+                state.chatMessages.push({ role: 'assistant', content: '✅ Modificado' });
+                state.isProcessing = false;
+                render();
+            } catch (error) {
+                state.chatMessages.push({ role: 'assistant', content: \`❌ Error: \${error.message}\` });
+                state.isProcessing = false;
+                render();
+            }
+        }
+
+        function handlePayment() {
+            const plan = state.selectedPlanToPay;
+            const paypalUrl = \`https://www.paypal.com/paypalme/\${CONFIG.PAYPAL_EMAIL.split('@')[0]}/\${plan.price}USD\`;
+            window.open(paypalUrl, '_blank');
+            alert(\`✅ PayPal abierto.\\n\\n📝 Proceso:\\n1. Paga $\${plan.price} USD\\n2. Envía comprobante a \${CONFIG.PAYPAL_EMAIL}\\n3. Activaremos tu plan en 24hrs\`);
+            state.showPaymentModal = false;
+            render();
+        }
+
+        function handleDownloadPayment() {
+            const paypalUrl = \`https://www.paypal.com/paypalme/\${CONFIG.PAYPAL_EMAIL.split('@')[0]}/50USD\`;
+            window.open(paypalUrl, '_blank');
+            alert(\`✅ PayPal abierto.\\n\\nEnvía comprobante + nombre del proyecto a:\\n\${CONFIG.PAYPAL_EMAIL}\\n\\nRecibirás el código en 24hrs\`);
+            state.showDownloadPaymentModal = false;
+            render();
+        }
+
+        // Renderizado
+        function render() {
+            const app = document.getElementById('app');
+            
+            if (state.showAdminPanel) {
+                if (!state.isAdminAuthenticated) {
+                    app.innerHTML = renderAdminLogin();
+                } else {
+                    app.innerHTML = renderAdminPanel();
+                }
+            } else if (state.currentView === 'home') {
+                app.innerHTML = renderHome();
+            } else if (state.currentView === 'pricing') {
+                app.innerHTML = renderPricing();
+            } else if (state.currentView === 'workspace') {
+                app.innerHTML = renderWorkspace();
+            }
+        }
+
+        function renderAdminLogin() {
+            return \`
+                <div class="min-h-screen bg-gradient-to-br from-slate-900 via-red-900 to-slate-900 flex items-center justify-center p-6">
+                    <div class="bg-slate-800 rounded-xl p-8 max-w-md w-full border-2 border-red-500">
+                        <div class="text-center mb-6">
+                            <div class="w-20 h-20 bg-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                                🛡️
+                            </div>
+                            <h2 class="text-3xl font-bold text-white mb-2">Panel Admin</h2>
+                            <p class="text-gray-400">Acceso Restringido</p>
+                        </div>
+                        <div class="mb-6">
+                            <label class="block text-white font-semibold mb-2">Contraseña</label>
+                            <input type="password" id="adminPassword" placeholder="Contraseña" class="w-full bg-slate-700 text-white rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-red-500">
+                        </div>
+                        <div class="flex gap-3">
+                            <button onclick="state.showAdminPanel = false; render();" class="flex-1 px-6 py-3 bg-gray-600 text-white rounded-lg hover:bg-gray-700 font-bold">Cancelar</button>
+                            <button onclick="loginAdmin()" class="flex-1 px-6 py-3 bg-red-600 text-white rounded-lg hover:bg-red-700 font-bold">Acceder</button>
+                        </div>
+                    </div>
+                </div>
+            \`;
+        }
+
+        function renderAdminPanel() {
+            return \`
+                <div class="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 p-6">
+                    <div class="max-w-4xl mx-auto bg-slate-800 rounded-xl p-8 border-2 border-purple-500">
+                        <div class="flex justify-between items-center mb-6">
+                            <h2 class="text-3xl font-bold text-white">🛡️ Panel Admin</h2>
+                            <button onclick="state.isAdminAuthenticated = false; state.showAdminPanel = false; render();" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Cerrar</button>
+                        </div>
+                        
+                        <div class="bg-blue-500/20 border border-blue-500 rounded-lg p-4 mb-6">
+                            <h4 class="text-blue-300 font-bold mb-2">📝 Obtener API Key:</h4>
+                            <ol class="text-blue-200 text-sm space-y-2">
+                                <li>1. Ve a <a href="https://console.anthropic.com" target="_blank" class="underline">console.anthropic.com</a></li>
+                                <li>2. Crea cuenta gratis</li>
+                                <li>3. API Keys → Create</li>
+                                <li>4. Pega aquí</li>
+                            </ol>
+                        </div>
+
+                        <div class="mb-6">
+                            <label class="block text-white font-semibold mb-2">API Key de Anthropic (Privada)</label>
+                            <input type="password" id="apiKeyInput" value="\${state.apiKey}" placeholder="sk-ant-..." class="w-full bg-slate-700 text-white rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-purple-500 font-mono">
+                            <p class="text-xs text-gray-400 mt-2">\${state.apiKey ? '✅ Configurada' : '⚠️ Sin configurar'}</p>
+                        </div>
+
+                        <div class="bg-green-500/20 border border-green-500 rounded-lg p-4 mb-6">
+                            <p class="text-green-200 text-sm">💰 Costo: $0.003/app • Cobras: $50 • Ganancia: $49.997</p>
+                        </div>
+
+                        <div class="flex gap-3">
+                            <button onclick="state.showAdminPanel = false; render();" class="flex-1 px-6 py-3 bg-gray-600 text-white rounded-lg hover:bg-gray-700 font-bold">Volver</button>
+                            <button onclick="saveApiKey()" class="flex-1 px-6 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700 font-bold">Guardar</button>
+                        </div>
+                    </div>
+                </div>
+            \`;
+        }
+
+        function renderHome() {
+            return \`
+                <div class="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900">
+                    <header class="p-6 flex justify-between items-center">
+                        <div class="flex items-center gap-2">
+                            <span class="text-4xl">✨</span>
+                            <h1 class="text-2xl font-bold text-white">AI App Builder PRO</h1>
+                        </div>
+                        <button onclick="state.showAdminPanel = true; render();" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 flex items-center gap-2">
+                            🛡️ Admin
+                        </button>
+                    </header>
+
+                    <div class="container mx-auto px-6 py-20 text-center">
+                        <h2 class="text-5xl font-bold text-white mb-6">Apps con IA Real</h2>
+                        <p class="text-xl text-gray-300 mb-12">Claude AI + Chat permanente</p>
+                        
+                        <div class="grid md:grid-cols-3 gap-8 max-w-5xl mx-auto mb-12">
+                            <div class="bg-white/10 backdrop-blur p-6 rounded-xl">
+                                <span class="text-5xl">✨</span>
+                                <h3 class="text-xl font-bold text-white mt-4 mb-2">IA Real</h3>
+                                <p class="text-gray-300">Claude AI</p>
+                            </div>
+                            <div class="bg-white/10 backdrop-blur p-6 rounded-xl">
+                                <span class="text-5xl">💬</span>
+                                <h3 class="text-xl font-bold text-white mt-4 mb-2">Chat</h3>
+                                <p class="text-gray-300">Siempre activo</p>
+                            </div>
+                            <div class="bg-white/10 backdrop-blur p-6 rounded-xl">
+                                <span class="text-5xl">💰</span>
+                                <h3 class="text-xl font-bold text-white mt-4 mb-2">$50</h3>
+                                <p class="text-gray-300">Por descarga</p>
+                            </div>
+                        </div>
+
+                        <button onclick="state.currentView = 'pricing'; render();" class="px-8 py-4 bg-gradient-to-r from-purple-600 to-blue-600 text-white text-lg font-bold rounded-lg hover:scale-105 transition">
+                            Comenzar
+                        </button>
+
+                        \${!state.apiKey ? '<div class="mt-8 max-w-xl mx-auto bg-red-500/20 border border-red-500 rounded-lg p-3"><p class="text-red-300 text-sm">⚠️ Admin: configura API Key</p></div>' : ''}
+                    </div>
+                </div>
+            \`;
+        }
+
+        function renderPricing() {
+            return \`
+                <div class="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 p-6">
+                    <button onclick="state.currentView = 'home'; render();" class="mb-6 text-white hover:text-purple-400">← Volver</button>
+                    <h2 class="text-4xl font-bold text-white text-center mb-12">Planes</h2>
+                    <div class="grid md:grid-cols-4 gap-6 max-w-7xl mx-auto">
+                        \${plans.map(plan => \`
+                            <div class="bg-white/10 backdrop-blur rounded-xl p-6 border-2 \${plan.popular ? 'border-purple-500 scale-105' : 'border-transparent'}">
+                                \${plan.popular ? '<div class="bg-purple-500 text-white text-sm font-bold px-3 py-1 rounded-full inline-block mb-4">Popular</div>' : ''}
+                                <h3 class="text-2xl font-bold text-white mb-2">\${plan.name}</h3>
+                                <div class="mb-4">
+                                    <span class="text-4xl font-bold text-white">$\${plan.price}</span>
+                                    <span class="text-gray-400">/mes</span>
+                                </div>
+                                <p class="text-purple-400 font-bold mb-6">\${plan.dailyCredits} créditos/día</p>
+                                <button onclick="selectPlan('\${plan.id}')" class="w-full py-3 \${plan.color} text-white rounded-lg font-bold hover:opacity-90">
+                                    \${plan.id === 'free' ? 'Gratis' : '$' + plan.price}
+                                </button>
+                            </div>
+                        \`).join('')}
+                    </div>
+
+                    \${state.showPaymentModal ? \`
+                        <div class="fixed inset-0 bg-black/90 flex items-center justify-center p-6 z-50">
+                            <div class="bg-slate-800 rounded-xl p-8 max-w-md w-full border-2 border-purple-500">
+                                <h3 class="text-2xl font-bold text-white text-center mb-4">Pagar con PayPal</h3>
+                                <div class="bg-purple-600 rounded-lg p-4 text-center mb-6">
+                                    <div class="text-4xl font-bold text-white">$\${state.selectedPlanToPay.price}</div>
+                                </div>
+                                <div class="flex gap-3">
+                                    <button onclick="state.showPaymentModal = false; render();" class="flex-1 px-6 py-3 bg-gray-600 text-white rounded-lg font-bold">Cancelar</button>
+                                    <button onclick="handlePayment()" class="flex-1 px-6 py-3 bg-blue-600 text-white rounded-lg font-bold">PayPal</button>
+                                </div>
+                            </div>
+                        </div>
+                    \` : ''}
+                </div>
+            \`;
+        }
+
+        function renderWorkspace() {
+            return \`
+                <div class="h-screen flex flex-col bg-slate-900">
+                    <div class="bg-slate-800 border-b border-slate-700 p-3 flex justify-between items-center">
+                        <div class="flex gap-2">
+                            <button onclick="state.currentView = 'home'; render();" class="px-3 py-2 bg-slate-700 text-white rounded hover:bg-slate-600 text-sm">🏠 Inicio</button>
+                            <button onclick="state.showProjectsList = !state.showProjectsList; render();" class="px-3 py-2 bg-slate-700 text-white rounded hover:bg-slate-600 text-sm">📁 Proyectos (\${state.projects.length})</button>
+                        </div>
+                        <div class="flex items-center gap-4">
+                            <div class="bg-purple-600 px-4 py-2 rounded">
+                                <span class="text-white font-bold text-sm">\${state.credits} créditos</span>
+                            </div>
+                            \${state.currentProject ? '<button onclick="state.showDownloadPaymentModal = true; render();" class="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 text-sm font-bold">💾 Descargar ($50)</button>' : ''}
+                        </div>
+                    </div>
+
+                    <div class="flex-1 flex overflow-hidden">
+                        <div class="flex-1 flex flex-col bg-slate-800">
+                            <div class="p-3 border-b border-slate-700">
+                                <h2 class="text-white font-bold">Vista Previa</h2>
+                            </div>
+                            <div class="flex-1 bg-white">
+                                \${state.currentProject ? \`<iframe srcdoc="\${state.currentProject.htmlCode.replace(/"/g, '&quot;')}" class="w-full h-full border-0"></iframe>\` : '<div class="flex items-center justify-center h-full text-gray-400"><div class="text-center"><span class="text-6xl">👁️</span><p class="mt-4">Crea tu app</p></div></div>'}
+                            </div>
+                        </div>
+
+                        <div class="w-[450px] flex flex-col bg-slate-900 border-l border-slate-700">
+                            <div class="p-4 border-b border-slate-700 bg-purple-600">
+                                <h2 class="text-white font-bold">💬 Chat IA</h2>
+                            </div>
+                            <div class="flex-1 overflow-y-auto p-4 space-y-3">
+                                \${state.chatMessages.length === 0 ? \`
+                                    <div class="text-gray-400 text-sm">
+                                        <p class="mb-3">💡 Escribe qué crear:</p>
+                                        <div class="bg-slate-800 rounded p-3 space-y-2">
+                                            <p class="text-purple-400 text-xs">• "Calculadora moderna"</p>
+                                            <p class="text-purple-400 text-xs">• "Todo list"</p>
+                                        </div>
+                                    </div>
+                                \` : state.chatMessages.map(msg => \`
+                                    <div class="\${msg.role === 'user' ? 'bg-purple-600 ml-6' : 'bg-slate-700 mr-6'} text-white rounded-lg p-3">
+                                        <p class="text-sm">\${msg.content}</p>
+                                    </div>
+                                \`).join('')}
+                                \${state.isProcessing ? '<div class="bg-slate-700 text-white rounded-lg p-3 mr-6"><span class="animate-spin inline-block">⚙️</span> Procesando...</div>' : ''}
+                            </div>
+                            <div class="p-4 border-t border-slate-700">
+                                <div class="flex gap-2">
+                                    <input type="text" id="chatInput" placeholder="\${state.currentProject ? 'Modifica...' : 'Describe app...'}" class="flex-1 bg-slate-800 text-white rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-purple-500 text-sm" onkeypress="if(event.key==='Enter') sendMessage()">
+                                    <button onclick="sendMessage()" class="px-4 py-3 bg-purple-600 text-white rounded-lg hover:bg-purple-700">📤</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    \${state.showDownloadPaymentModal ? \`
+                        <div class="fixed inset-0 bg-black/90 flex items-center justify-center p-6 z-50">
+                            <div class="bg-slate-800 rounded-xl p-8 max-w-md w-full border-2 border-green-500">
+                                <h3 class="text-2xl font-bold text-white text-center mb-4">💾 Descargar Código</h3>
+                                <div class="bg-green-600 rounded-lg p-4 text-center mb-6">
+                                    <div class="text-5xl font-bold text-white">$50</div>
+                                    <div class="text-green-200 text-sm">USD</div>
+                                </div>
+                                <div class="flex gap-3">
+                                    <button onclick="state.showDownloadPaymentModal = false; render();" class="flex-1 px-6 py-3 bg-gray-600 text-white rounded-lg font-bold">Cancelar</button>
+                                    <button onclick="handleDownloadPayment()" class="flex-1 px-6 py-3 bg-blue-600 text-white rounded-lg font-bold">PayPal</button>
+                                </div>
+                            </div>
+                        </div>
+                    \` : ''}
+                </div>
+            \`;
+        }
+
+        // Event handlers
+        function loginAdmin() {
+            const password = document.getElementById('adminPassword').value;
+            if (password === CONFIG.ADMIN_PASSWORD) {
+                state.isAdminAuthenticated = true;
+                render();
+            } else {
+                alert('❌ Contraseña incorrecta');
+            }
+        }
+
+        function saveApiKey() {
+            const key = document.getElementById('apiKeyInput').value;
+            if (!key.startsWith('sk-ant-')) {
+                alert('⚠️ Debe empezar con "sk-ant-"');
+                return;
+            }
+            state.apiKey = key;
+            CONFIG.ANTHROPIC_API_KEY = key;
+            alert('✅ API Key guardada');
+        }
+
+        function selectPlan(planId) {
+            const plan = plans.find(p => p.id === planId);
+            if (plan.id === 'free') {
+                state.userPlan = plan;
+                state.credits = plan.dailyCredits;
+                state.currentView = 'workspace';
+                render();
+            } else {
+                state.selectedPlanToPay = plan;
+                state.showPaymentModal = true;
+                render();
+            }
+        }
+
+        function sendMessage() {
+            const input = document.getElementById('chatInput');
+            const message = input.value.trim();
+            if (!message) return;
+            
+            input.value = '';
+            
+            if (state.currentProject) {
+                modifyApp(message);
+            } else {
+                createApp(message);
+            }
+        }
+
+        // Iniciar app
+        render();
+    </script>
+</body>
+</html>
